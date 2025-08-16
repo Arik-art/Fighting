@@ -1,0 +1,394 @@
+<!doctype html>
+
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <title>Swipe Duel</title>
+  <style>
+    :root {
+      --bg:#0b0f1a; --panel:#111827; --text:#e5e7eb; --accent:#60a5fa; --good:#22c55e; --bad:#ef4444; --warn:#f59e0b;
+    }
+    html,body {height:100%; margin:0; background:var(--bg); color:var(--text); font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, 'Helvetica Neue', Arial, 'Noto Sans', 'Apple Color Emoji', 'Segoe UI Emoji';}
+    .wrap {display:flex; flex-direction:column; height:100%;}
+    header {padding:10px 14px; background:linear-gradient(180deg, #111827, #0b0f1a); position:sticky; top:0; z-index:10; box-shadow:0 2px 10px rgba(0,0,0,.3)}
+    .row {display:flex; align-items:center; gap:10px;}
+    .title {font-weight:700; letter-spacing:.4px}
+    .btn {background:#1f2937; border:1px solid #293343; color:var(--text); padding:8px 12px; border-radius:999px; font-weight:600; cursor:pointer}
+    .btn:active {transform:scale(.98)}
+    .hud {display:grid; grid-template-columns:1fr auto 1fr; gap:10px; align-items:center;}
+    .bar {height:10px; background:#111827; border:1px solid #263244; border-radius:999px; overflow:hidden}
+    .bar > .fill {height:100%; width:0%; background:linear-gradient(90deg, var(--accent), #8b5cf6)}
+    .bar.hp > .fill {background:linear-gradient(90deg, var(--good), #10b981)}
+    .bar.energy > .fill {background:linear-gradient(90deg, #38bdf8, #60a5fa)}
+    .bar.ult > .fill {background:linear-gradient(90deg, #f97316, var(--warn))}
+    .center {text-align:center; font-size:12px; opacity:.9}canvas {touch-action:none; display:block; width:100vw; height: calc(100svh - 160px); background:radial-gradient(120% 120% at 50% 100%, #111827 0%, #0b0f1a 55%, #0b0f1a 100%);} 
+
+footer {padding:8px 14px; background:rgba(0,0,0,.3); display:flex; gap:8px; justify-content:space-between; align-items:center}
+.tip {font-size:12px; opacity:.8}
+.pill {padding:6px 10px; border-radius:999px; background:#111827; border:1px solid #293343; font-size:12px}
+.right {display:flex; gap:8px; align-items:center}
+.toast {position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:#111827; border:1px solid #2a3446; padding:10px 14px; border-radius:12px; box-shadow:0 6px 24px rgba(0,0,0,.35); display:none}
+
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="row" style="justify-content:space-between">
+        <div class="title">⚔️ Swipe Duel — 1v1</div>
+        <div class="row">
+          <button class="btn" id="restartBtn">↻ Рестарт</button>
+          <button class="btn" id="pauseBtn">⏸ Пауза</button>
+        </div>
+      </div>
+      <div class="hud" style="margin-top:8px">
+        <div class="bar hp"><div id="hp1" class="fill"></div></div>
+        <div class="center">Раунд: <span id="round">1</span> • Свайп — атака, удержание — блок</div>
+        <div class="bar hp"><div id="hp2" class="fill"></div></div>
+      </div>
+      <div class="row" style="gap:14px; margin-top:8px">
+        <div class="bar energy" style="flex:1"><div id="en1" class="fill"></div></div>
+        <div class="bar ult" style="flex:1"><div id="ult1" class="fill"></div></div>
+        <div class="bar energy" style="flex:1"><div id="en2" class="fill"></div></div>
+        <div class="bar ult" style="flex:1"><div id="ult2" class="fill"></div></div>
+      </div>
+    </header><canvas id="game"></canvas>
+
+<footer>
+  <div class="tip">Подсказка: длинный быстрый свайп — сильный удар. Короткий — быстрый.</div>
+  <div class="right">
+    <span class="pill">🎯 Комбо x<span id="combo">1</span></span>
+    <span class="pill">⚡ Стамина</span>
+    <span class="pill">🔥 Ульта</span>
+  </div>
+</footer>
+
+  </div>  <div class="toast" id="toast"></div><script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const hp1 = document.getElementById('hp1');
+  const hp2 = document.getElementById('hp2');
+  const en1 = document.getElementById('en1');
+  const en2 = document.getElementById('en2');
+  const ult1 = document.getElementById('ult1');
+  const ult2 = document.getElementById('ult2');
+  const comboEl = document.getElementById('combo');
+  const roundEl = document.getElementById('round');
+  const pauseBtn = document.getElementById('pauseBtn');
+  const restartBtn = document.getElementById('restartBtn');
+  const toastEl = document.getElementById('toast');
+
+  let W = 0, H = 0, dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+  function resize(){
+    W = Math.floor(canvas.clientWidth * dpr);
+    H = Math.floor(canvas.clientHeight * dpr);
+    canvas.width = W; canvas.height = H;
+  }
+  resize();
+  new ResizeObserver(resize).observe(canvas);
+
+  const rnd = (a,b)=>Math.random()*(b-a)+a;
+  const clamp = (x,a,b)=>Math.max(a,Math.min(b,x));
+
+  const state = {
+    round:1,
+    paused:false,
+    lastTs:0,
+    combo:1,
+    fx:[],
+    touch:{active:false, x0:0,y0:0, t0:0, x:0,y:0, t:0, holding:false}
+  };
+
+  function fighter(x, side){
+    return {
+      side, x, y: H*0.65, vx:0, targetX:x, w:40*dpr, h:80*dpr,
+      hp:100, energy:100, ult:0,
+      blocking:false, blockT:0,
+      atkCd:0,
+      hurtT:0,
+    };
+  }
+
+  let p1 = fighter(W*0.28, 'L');
+  let p2 = fighter(W*0.72, 'R');
+
+  function uiSync(){
+    hp1.style.width = p1.hp + '%';
+    hp2.style.width = p2.hp + '%';
+    en1.style.width = p1.energy + '%';
+    en2.style.width = p2.energy + '%';
+    ult1.style.width = p1.ult + '%';
+    ult2.style.width = p2.ult + '%';
+    comboEl.textContent = state.combo.toFixed(0);
+    roundEl.textContent = state.round;
+  }
+
+  function toast(msg){
+    toastEl.textContent = msg;
+    toastEl.style.display = 'block';
+    clearTimeout(toastEl._t);
+    toastEl._t = setTimeout(()=>toastEl.style.display='none', 1200);
+  }
+
+  function reset(keepRound=false){
+    p1 = fighter(W*0.28, 'L');
+    p2 = fighter(W*0.72, 'R');
+    if(!keepRound) state.round = 1;
+    state.combo = 1; state.fx.length = 0;
+    uiSync();
+  }
+
+  restartBtn.onclick = ()=>{ reset(false); toast('Новая игра'); };
+  pauseBtn.onclick = ()=>{ state.paused = !state.paused; pauseBtn.textContent = state.paused? '▶️ Продолжить':'⏸ Пауза'; };
+
+  // Touch input — swipe to attack, hold to block
+  const touch = state.touch;
+  function onDown(x,y){
+    touch.active = true; touch.x0 = x; touch.y0 = y; touch.t0 = performance.now(); touch.holding = true;
+  }
+  function onMove(x,y){
+    if(!touch.active) return; touch.x = x; touch.y = y; touch.t = performance.now();
+    // If moved enough, it's a swipe gesture
+    const dx = x - touch.x0, dy = y - touch.y0;
+    const dist = Math.hypot(dx,dy);
+    if(dist > 16 * dpr){ touch.holding = false; }
+  }
+  function onUp(x,y){
+    if(!touch.active) return; touch.active = false; const t1 = performance.now();
+    const dt = Math.max(1, t1 - touch.t0);
+    const dx = x - touch.x0, dy = y - touch.y0; const dist = Math.hypot(dx,dy);
+    if(touch.holding){ // block tap/hold
+      p1.blocking = true; p1.blockT = 350; toast('🛡️ Блок');
+    } else {
+      const speed = dist / dt; // px/ms
+      const power = clamp((dist * speed) / (140*dpr), .2, 2.2);
+      playerAttack(power, dx, dy);
+    }
+  }
+
+  canvas.addEventListener('pointerdown', e=>{e.preventDefault(); onDown(e.clientX*dpr, e.clientY*dpr);});
+  canvas.addEventListener('pointermove', e=>{e.preventDefault(); onMove(e.clientX*dpr, e.clientY*dpr);});
+  canvas.addEventListener('pointerup',   e=>{e.preventDefault(); onUp(e.clientX*dpr, e.clientY*dpr);});
+  canvas.addEventListener('pointercancel', e=>{touch.active=false});
+
+  function playerAttack(power, dx, dy){
+    if(p1.atkCd>0) return toast('⏳ Перезарядка');
+    if(p1.energy < 8) return toast('😵‍💫 Нет стамины');
+    const dir = Math.atan2(dy, dx);
+    const reach = 90*dpr + clamp(power*40*dpr, 0, 80*dpr);
+    const dmgBase = 8 + power*10;
+    const crit = Math.random() < 0.12 ? 1.8 : 1.0;
+    const dmg = dmgBase * crit * (1 + (state.combo-1)*0.05);
+
+    // visual slash
+    state.fx.push({kind:'slash', t:240, x:p1.x + Math.cos(dir)*reach*0.6, y:p1.y-40*dpr + Math.sin(dir)*reach*0.2, a:dir});
+
+    // stamina, cooldown
+    p1.energy = clamp(p1.energy - (10 + power*8), 0, 100);
+    p1.atkCd = 220 + power*120;
+
+    // Check hit (simple range & facing)
+    const dist = Math.abs(p2.x - p1.x);
+    if(dist < 150*dpr){
+      let realDmg = dmg;
+      if(p2.blocking){ realDmg *= 0.35; p2.energy = clamp(p2.energy - 6, 0, 100); fxSpark(p2.x, p2.y-50*dpr); }
+      applyDamage(p2, realDmg);
+      state.combo = clamp(state.combo + 1, 1, 99);
+      p1.ult = clamp(p1.ult + 6 + power*3, 0, 100);
+      // small push
+      p2.targetX += 10*dpr * Math.sign(p2.side==='R'?-1:1);
+    } else {
+      state.combo = 1; // miss breaks combo
+    }
+  }
+
+  function aiUpdate(dt){
+    // Simple AI: manage block, attack when in range, conserve energy
+    const dist = Math.abs(p2.x - p1.x);
+    // recover block state
+    if(p2.blocking){ p2.blockT -= dt; if(p2.blockT<=0) p2.blocking=false; }
+
+    // Decide
+    if(dist < 140*dpr && p2.atkCd<=0 && p2.energy>12){
+      // 70% chance to attack, else block briefly
+      if(Math.random()<0.7){
+        aiAttack();
+      } else {
+        p2.blocking = true; p2.blockT = 250 + rnd(0,200);
+      }
+    } else if(dist >= 140*dpr){
+      // step closer
+      const dir = Math.sign(p1.x - p2.x);
+      p2.targetX += dir * (30*dpr);
+    }
+  }
+
+  function aiAttack(){
+    const power = clamp(rnd(0.5, 1.8), .2, 2.2);
+    if(p2.atkCd>0 || p2.energy<8) return;
+    const dir = p2.side==='R' ? Math.PI : 0;
+    const reach = 90*dpr + power*40*dpr;
+    const dmg = (8 + power*10) * (Math.random()<0.1?1.7:1);
+
+    state.fx.push({kind:'slash', t:240, x:p2.x + Math.cos(dir)*reach*0.6, y:p2.y-40*dpr + Math.sin(dir)*reach*0.2, a:dir});
+
+    p2.energy = clamp(p2.energy - (10 + power*8), 0, 100);
+    p2.atkCd = 220 + power*120;
+
+    const dist = Math.abs(p2.x - p1.x);
+    if(dist < 150*dpr){
+      let realDmg = dmg;
+      if(p1.blocking){ realDmg *= 0.35; p1.energy = clamp(p1.energy - 6, 0, 100); fxSpark(p1.x, p1.y-50*dpr); }
+      applyDamage(p1, realDmg);
+      p2.ult = clamp(p2.ult + 7 + power*3, 0, 100);
+    }
+  }
+
+  function applyDamage(target, dmg){
+    target.hp = clamp(target.hp - dmg, 0, 100);
+    target.hurtT = 200;
+    uiSync();
+    if(target.hp<=0){
+      state.paused = true;
+      toast(target===p2 ? '🏆 Победа!' : '💀 Поражение');
+      setTimeout(()=>{ state.paused=false; state.round++; reset(true); }, 900);
+    }
+  }
+
+  function fxSpark(x,y){ state.fx.push({kind:'spark', t:220, x, y}); }
+
+  function regen(dt){
+    // stamina regen faster when blocking
+    const r1 = p1.blocking ? 16 : 9;
+    const r2 = p2.blocking ? 16 : 9;
+    p1.energy = clamp(p1.energy + r1*dt/1000, 0, 100);
+    p2.energy = clamp(p2.energy + r2*dt/1000, 0, 100);
+
+    // block decay for player
+    if(p1.blocking){ p1.blockT -= dt; if(p1.blockT<=0) p1.blocking=false; }
+
+    // cooldowns
+    p1.atkCd = Math.max(0, p1.atkCd - dt);
+    p2.atkCd = Math.max(0, p2.atkCd - dt);
+
+    // small passive ult gain
+    p1.ult = clamp(p1.ult + 2*dt/1000, 0, 100);
+    p2.ult = clamp(p2.ult + 2*dt/1000, 0, 100);
+
+    // auto trigger ult when full
+    if(p1.ult>=100){ p1.ult = 0; superMove(p1, p2); }
+    if(p2.ult>=100){ p2.ult = 0; superMove(p2, p1); }
+
+    uiSync();
+  }
+
+  function superMove(src, dst){
+    // cinematic dash + heavy slash
+    state.fx.push({kind:'boom', t:480, x:(src.x+dst.x)/2, y:src.y-60*dpr});
+    const dmg = 24 + Math.random()*10;
+    applyDamage(dst, dmg);
+    dst.targetX += (dst===p2?1:-1) * 60*dpr;
+    toast(src===p1? '🔥 УЛЬТА!':'⚠️ Вражеская УЛЬТА!');
+  }
+
+  function stepPos(f, dt){
+    // approach targetX with damping
+    const k = 12; const vMax = 240*dpr;
+    const dir = Math.sign(f.targetX - f.x);
+    f.vx += dir * k;
+    f.vx = clamp(f.vx, -vMax, vMax);
+    if(Math.abs(f.targetX - f.x) < 3*dpr) f.vx *= 0.8;
+    f.x += f.vx * dt/1000;
+    // keep arena bounds
+    f.x = clamp(f.x, W*0.15, W*0.85);
+  }
+
+  function drawFighter(f, tint){
+    const x = f.x, y = f.y; const w = f.w, h = f.h;
+    ctx.save();
+    ctx.translate(x, y);
+    if(f.side==='R') ctx.scale(-1,1);
+    // body
+    ctx.fillStyle = tint; ctx.globalAlpha = f.hurtT>0? 0.7:1;
+    roundRect(-w/2, -h, w, h, 10*dpr);
+    ctx.fill();
+    // sword
+    ctx.fillStyle = '#cbd5e1';
+    roundRect(w/2 - 8*dpr, -h*0.8, 12*dpr, h*0.9, 6*dpr); ctx.fill();
+    // shield aura when blocking
+    if(f.blocking){
+      ctx.globalAlpha = 0.35; ctx.fillStyle = '#93c5fd';
+      ctx.beginPath(); ctx.arc(0, -h*0.6, h*0.9, 0, Math.PI*2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function roundRect(x,y,w,h,r){
+    ctx.beginPath();
+    ctx.moveTo(x+r,y);
+    ctx.arcTo(x+w,y,x+w,y+h,r);
+    ctx.arcTo(x+w,y+h,x,y+h,r);
+    ctx.arcTo(x,y+h,x,y,r);
+    ctx.arcTo(x,y,x+w,y,r);
+    ctx.closePath();
+  }
+
+  function drawFX(dt){
+    for(let i=state.fx.length-1;i>=0;i--){
+      const f = state.fx[i]; f.t -= dt; if(f.t<=0){ state.fx.splice(i,1); continue; }
+      const a = clamp(f.t/240, 0, 1);
+      ctx.save();
+      if(f.kind==='slash'){
+        ctx.translate(f.x, f.y);
+        ctx.rotate(f.a);
+        ctx.globalAlpha = a; ctx.fillStyle = '#e5e7eb';
+        roundRect(-10*dpr, -2*dpr, 70*dpr, 4*dpr, 2*dpr); ctx.fill();
+      } else if(f.kind==='spark'){
+        ctx.globalAlpha = a; ctx.fillStyle = '#93c5fd';
+        ctx.beginPath(); ctx.arc(f.x, f.y, 6*dpr*a, 0, Math.PI*2); ctx.fill();
+      } else if(f.kind==='boom'){
+        ctx.globalAlpha = a*0.6; ctx.fillStyle = '#f59e0b';
+        ctx.beginPath(); ctx.arc(f.x, f.y, 80*dpr*(1-a*0.7), 0, Math.PI*2); ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawArena(){
+    // ground
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, H*0.7, W, H*0.3);
+    // center line
+    ctx.globalAlpha = 0.08;
+    ctx.fillStyle = '#e5e7eb';
+    ctx.fillRect(W/2-2*dpr, H*0.7, 4*dpr, H*0.3);
+    ctx.globalAlpha = 1;
+  }
+
+  function frame(ts){
+    const dt = Math.min(32, ts - state.lastTs || 16);
+    state.lastTs = ts;
+    if(!state.paused){
+      // logic
+      regen(dt);
+      aiUpdate(dt);
+      stepPos(p1, dt); stepPos(p2, dt);
+      p1.hurtT = Math.max(0, p1.hurtT - dt); p2.hurtT = Math.max(0, p2.hurtT - dt);
+
+      // render
+      ctx.clearRect(0,0,W,H);
+      drawArena();
+      drawFX(dt);
+      drawFighter(p1, '#34d399');
+      drawFighter(p2, '#f87171');
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  uiSync(); toast('Свайпай для атаки, удерживай для блока');
+})();
+</script></body>
+</html>
